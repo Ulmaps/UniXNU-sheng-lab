@@ -83,14 +83,13 @@ void sheng_battmgr_init(ShengBattmgr *b)
     b->thermal_wanted = b->thermal_acked = b->thermal_in_flight = -1;
 }
 
-/* Record the keyboard state locally only: the board's property table shifted left, so the old 0xe4 (228)
- * write now fails -514 in pmic_glink every cycle; latching wanted == acked keeps it out of the GLINK queue. */
 void sheng_battmgr_keyboard(ShengBattmgr *b, int attached)
 {
     attached = attached != 0;
+    if (b->keyboard_wanted == attached) return;
     b->keyboard_wanted = (int8_t)attached;
-    b->keyboard_acked = (int8_t)attached;
     b->keyboard_tries = 0;
+    sheng_battmgr_refresh(b, 0);
 }
 
 void sheng_battmgr_set_charge_limit(ShengBattmgr *b, uint32_t limit_pct)
@@ -184,8 +183,8 @@ uint32_t sheng_battmgr_enable_request(uint8_t out[SHENG_BATTMGR_ENABLE_BYTES])
     header(out, SHENG_BATTMGR_OP_REQUEST_NOTIFICATION);
     put32(out + 12, 0);    /* battery 0 */
     put32(out + 16, 0);    /* power state */
-    put32(out + 20, 0);          /* low capacity notification threshold, mWh: 0 = never crossed */
-    put32(out + 24, 0x7fffffff); /* high: above any real capacity, never crossed */
+    put32(out + 20, 1);    /* low capacity notification threshold, percent */
+    put32(out + 24, 100);  /* high */
     return SHENG_BATTMGR_ENABLE_BYTES;
 }
 
@@ -287,7 +286,7 @@ static uint32_t wanted_limit(const ShengBattmgr *b, int port)
 }
 
 /* After a cycle: never touch ICL on PD/PD_DRP/PD_PPS (6..8) ports (wanted_limit returns 0 for them); prefer
- * UsbAdapter over RealType/UsbType for SDP/CDP limits, up to 3 tries. Wait for 2 settled cycles and a sane
+ * RealType on non-PD ports for SDP/CDP limits, up to 3 tries. Wait for 2 settled cycles and a sane
  * Vbus/UsbMax before clamping an SDP to 900 mA so a C-to-C PD contract is never overridden mid-negotiation. */
 static void check_limit(ShengBattmgr *b)
 {
@@ -296,9 +295,10 @@ static void check_limit(ShengBattmgr *b)
         b->limit_tries = 0;
         return;
     }
-    int port = ((b->valid >> BmUsbAdapter) & 1u) && b->value[BmUsbAdapter] > 0 ? b->value[BmUsbAdapter]
-             : ((b->valid >> BmRealType) & 1u) && b->value[BmRealType] > 0 ? b->value[BmRealType]
-             : ((b->valid >> BmUsbType) & 1u) ? b->value[BmUsbType] : 0;
+    const int adap = (b->valid >> BmUsbAdapter) & 1u ? b->value[BmUsbAdapter] : 0;
+    if (adap == 6 || adap == 7 || adap == 8) return;
+    const int real_type = (b->valid >> BmRealType) & 1u ? b->value[BmRealType] : 0;
+    const int port = real_type > 0 ? real_type : (adap > 0 ? adap : ((b->valid >> BmUsbType) & 1u ? b->value[BmUsbType] : 0));
     if (port != b->limit_port) {b->limit_port = port; b->limit_tries = 0;}
     /* 至少等 2 个刷新周期且确认电压 <6.5V、最大电流 <=1.5A，防止 C-to-C PD 头握手前被误锁 900mA */
     if (b->cycles_done < 2) return;
@@ -662,9 +662,8 @@ void sheng_battmgr_snapshot(const ShengBattmgr *b, ShengBatterySnapshot *s)
     s->current_ma = HAS(BmCurrent) ? -V(BmCurrent) / 1000 : 0;
     int adapter = 0;
     if (s->external) {
-        adapter = HAS(BmUsbAdapter) && V(BmUsbAdapter) > 0 ? V(BmUsbAdapter)
-                : HAS(BmRealType) && V(BmRealType) > 0 ? V(BmRealType)
-                : HAS(BmUsbType) ? V(BmUsbType) : 0;
+        adapter = HAS(BmUsbAdapter) && V(BmUsbAdapter) > 0 ? V(BmUsbAdapter) : HAS(BmUsbType) ? V(BmUsbType) : 0;
+        if (adapter < 6 && HAS(BmRealType) && V(BmRealType) >= 6 && V(BmRealType) <= 8) adapter = V(BmRealType);
     }
     /* A weak 500 mA SDP computer port with net battery drain is connected externally, not actively charging. */
     const int sdp_net_discharge = s->external && adapter == 1 && HAS(BmCurrent) && s->current_ma < -50;

@@ -210,8 +210,8 @@ static void delayed_svid_and_throttle(void) {
             unsigned bn = sheng_charge_auth_next(&a, now, req);
             if (!bn) {now++; continue;}
             if (g == 0)
-                require(bn == 24 && a.state == ChargeAdapterCheck && word(req + 16) == 0x19 && a.pdo2_reprobes == rp + 1,
-                        "Background PDO2 re-probe did not issue 0x19 read");
+                require(bn == 24 && a.state == ChargeAdapterCheck && word(req + 16) == 0x18 && a.pdo2_reprobes == rp + 1,
+                        "Background PDO2 re-probe did not issue 0x18 read");
             unsigned rn = answer(&no_pdo2, req, bn, rep);
             require(sheng_charge_auth_receive(&a, rep, rn, now), "Background PDO2 re-probe reply rejected");
         }
@@ -243,8 +243,8 @@ static void delayed_svid_and_throttle(void) {
         unsigned bn = sheng_charge_auth_next(&a, now, req);
         if (!bn) {now++; continue;}
         if (g == 0)
-            require(bn == 24 && a.state == ChargeAdapterCheck && word(req + 16) == 0x19,
-                    "Late PDO2 re-probe did not issue 0x19 read");
+            require(bn == 24 && a.state == ChargeAdapterCheck && word(req + 16) == 0x18,
+                    "Late PDO2 re-probe did not issue 0x18 read");
         unsigned rn = answer(&late_pdo2, req, bn, rep);
         require(sheng_charge_auth_receive(&a, rep, rn, now), "Late PDO2 re-probe reply rejected");
     }
@@ -341,7 +341,7 @@ static void sharkywoa_parity(void) {
         }
     }
 
-    /* 4. VDM5 waits 500 ms after VDM4, digest 0x11 waits 500 ms after VDM5, transient VdmState err keeps polling,
+    /* 4. VDM5 waits 500 ms after VDM4, digest 0x10 waits 500 ms after VDM5, transient VdmState err keeps polling,
      *    and AdapterId retries 14 zeros and succeeds on the 15th read. */
     {
         struct firmware fw = {0};
