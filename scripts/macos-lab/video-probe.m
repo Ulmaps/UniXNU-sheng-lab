@@ -59,6 +59,8 @@ int main(int argc, const char **argv) {
         if (argc == 3 && !required && !software) return 2;
         AVURLAsset *asset = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:@(argv[1])] options:nil];
         AVAssetTrack *track = [[asset tracksWithMediaType:AVMediaTypeVideo] firstObject];
+        printf("video-probe capability asset-playable=%d track-playable=%d track-decodable=%d\n",
+               asset.playable, track.playable, track.decodable);
         NSError *error = nil;
         AVAssetReader *reader = [[AVAssetReader alloc] initWithAsset:asset error:&error];
         if (!track || !reader) {
