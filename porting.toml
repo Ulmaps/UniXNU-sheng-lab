@@ -2016,6 +2016,13 @@ limits = ["Device logging confirms the reference/import repair passed corecrypto
 next_action = ["Attach artifact paths and exact source revisions to the next image build record."]
 
 [[area.evidence]]
+kind = "device"
+reference = "scripts/macos-lab/video-probe.m"
+command = "video-probe FILE --require-hardware"
+revision = "e1df63efe2e8bef6737d9722c4e33d8323c2054f"
+result = "Built the probe with clang on sheng macOS 27.3. It reports AVFoundation capability checks separately from frame counts. On the stock boot, the 1080p H.264 and HEVC samples each decoded 24 frames and the UHD Main 10 sample decoded 30. All three used hardware with zero drops and errors."
+
+[[area.evidence]]
 kind = "source"
 reference = "scripts/usb-xhci-26C5035r.json"
 result = "The macOS 27.3 xHCI class layout gained method names. Its kernelcache hash, slot targets and diversities are unchanged."
@@ -2844,7 +2851,7 @@ result = "Temporary workaround for deterministic dyld arm64e slice offset 0x1200
 id = "video"
 status = "implemented"
 components = ["QcomIris"]
-paths = ["scripts/macos-lab/video-probe.m", "drivers/QcomIris/**", "package/VideoProbe.cpp", "package/VideoToolboxProbe.cpp", "package/tests/video_platform.c", "scripts/build-qcom-iris.py", "scripts/check-video-platform.py", "scripts/stage-video-firmware.py", "scripts/compare-video-probe.py", "drivers/QcomIris"]
+paths = ["drivers/QcomIris/**", "package/VideoProbe.cpp", "package/VideoToolboxProbe.cpp", "package/tests/video_platform.c", "scripts/build-qcom-iris.py", "scripts/check-video-platform.py", "scripts/stage-video-firmware.py", "scripts/compare-video-probe.py", "drivers/QcomIris"]
 inputs = ["VPU firmware qcom/sm8550/sheng/vpu30_4v.mbn of proprietary-files.txt.", "Linux iris sources at the revision drivers/QcomIris/tools/source-lock.json pins, for the buffer calculator and the HFI definitions; the 10-bit output and reference picture sizes follow the current mainline iris driver.", "The VideoToolbox paravirtualization host and transport of the UniXNU board family (BSD-2-Clause-Patent), adapted to this board's decoder device."]
 configuration = ["The VPU is iris at 0xaa00000 with its own SMMU domain; the SoC kit supplies the video clock controller and the apps SMMU domain.", "VideoToolbox finds AppleVideoToolboxParavirtualizationDriver and sends its decoder sessions to the kernel host (drivers/QcomIris/kernel/VtHost.cpp), which decodes on the iris decoder device (IrisMedia.cpp), a stateful V4L2-shaped interface over the iris session.", "8-bit streams decode to NV12 and 10-bit streams to P010, into the player's pixel buffers where their layout fits and into the host's own buffers otherwise."]
 procedure = ["Run sh drivers/QcomIris/tools/check.sh (the iris core, session, SMMU and decoder device host tests) and python3 scripts/check-video-platform.py.", "Build the image, boot with log-video=1 and play H.264 and HEVC clips; read [video], [video vt] and [video media]."]
