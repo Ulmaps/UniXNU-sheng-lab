@@ -641,14 +641,7 @@ class ShengBattery : public IOPMPowerSource {
                     auth.host_ready = -16;
                 } else {
                     auth.host_ready = qcom_ucsi_data_host ? qcom_ucsi_data_host() : -95;
-                    const bool ucsiBusy = ucsiPending || (qcom_ucsi_polling && qcom_ucsi_polling());
-                    if (!auth.host_ready && !auth.host_role_sent && !ucsiBusy && qcom_ucsi_request_data_host) {
-                        const uint32_t ucsiBytes = qcom_ucsi_request_data_host(ucsiOut);
-                        if (ucsiBytes > 0) {
-                            auth.host_role_sent = 1;
-                            ucsiSend(ucsiBytes);
-                        }
-                    }
+                    if (!auth.host_ready && qcom_ucsi_request_data_host) ucsiSend(qcom_ucsi_request_data_host(ucsiOut));
                 }
             }
             n = sheng_charge_auth_next(&auth, chargeNowMs(), out);
