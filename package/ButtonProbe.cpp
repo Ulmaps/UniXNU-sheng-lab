@@ -191,6 +191,7 @@ void buttonsThread(void *, wait_result_t) {
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     // macOS loginwindow ignores a power button press shorter than its 350 ms debounce; hold a brief tap to 420 ms so a short press sleeps.
     uint64_t powerHoldUntil = 0, powerHoldDelta = 0;
+    bool powerSleepDue = false;   // short tap released: request system sleep ourselves after the hold
     nanoseconds_to_absolutetime(420ull * NSEC_PER_MSEC, &powerHoldDelta);
 #endif
     for (;;) {
@@ -207,6 +208,7 @@ void buttonsThread(void *, wait_result_t) {
             __atomic_store_n(&gSwallowPower, swallow, __ATOMIC_RELEASE);
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
             powerHoldUntil = 0;
+            powerSleepDue = false;
 #endif
         }
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
@@ -216,6 +218,7 @@ void buttonsThread(void *, wait_result_t) {
                 powerHoldUntil = nowAbs + powerHoldDelta;
             } else if (!(mask & kReportPower) && (last & kReportPower) && powerHoldUntil && nowAbs < powerHoldUntil) {
                 mask |= kReportPower;
+                powerSleepDue = true;
             } else if (!(mask & kReportPower) || nowAbs >= powerHoldUntil) {
                 if (!(mask & kReportPower)) powerHoldUntil = 0;
             }
@@ -228,6 +231,15 @@ void buttonsThread(void *, wait_result_t) {
             if (sink) {sink(gSinkContext, mask); native_buttons_stats[2] = native_buttons_stats[2] + 1;}
         }
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
+        // The HID power-key event reaches loginwindow as a poweroff/system event; on the lock screen it
+        // ignores that event ("screenIsLocked, ignoring poweroff system event with power button dialog
+        // modifier key (cntrl)") and the short-tap sleep never happens (issue 275). A short released tap
+        // therefore asks the power manager directly, after the 420 ms hold completed. A long hold stays
+        // with the system: powerSleepDue is only set on an early release.
+        if (powerSleepDue && !(mask & kReportPower)) {
+            powerSleepDue = false;
+            if (IOPMrootDomain *root = IOService::getPMRootDomain()) root->sleepSystem();
+        }
         if (powerHoldUntil && (last & kReportPower) && !physicalPower) {
             assert_wait_deadline((event_t)&gEvents, THREAD_UNINT, powerHoldUntil);
         } else {
