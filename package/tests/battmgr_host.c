@@ -47,7 +47,7 @@ static uint32_t answer(const uint8_t *request, uint8_t *out)
             keyboard_set_count++;
             put32(out + 16, keyboard_set_value); put32(out + 20, keyboard_set_result);
         } else {
-            CHECK(property == SHENG_BATTMGR_SMART_CHG);  /* 0x29 (BmInputSuspend) must NEVER be written */
+            CHECK(property == SHENG_BATTMGR_SMART_CHG);  /* 0x2a (BmInputSuspend) must NEVER be written */
             smart_chg_set_value = le32(request + 20);
             smart_chg_set_count++;
             if (!smart_chg_set_result) {
@@ -176,8 +176,22 @@ int main(void)
     CHECK(!s.temperature_valid);
     battery[13] = 2950;
 
+    {
+        ShengBattmgr replay = b;
+        replay.value[BmCapacity] = 5100;
+        replay.value[BmFull] = 8874000;
+        replay.value[BmCharge] = 4541;
+        sheng_battmgr_snapshot(&replay, &s);
+        CHECK(s.percent == 51 && s.raw_mah == 4541);
+        replay.value[BmCharge] = 4541000;
+        sheng_battmgr_snapshot(&replay, &s);
+        CHECK(s.raw_mah == 4541);
+        replay.value[BmCharge] = 455;
+        sheng_battmgr_snapshot(&replay, &s);
+        CHECK(s.raw_mah == 4526);
+    }
     board_answers = 1;
-    board[0x89] = 1000000; board[0x8a] = 5000000; board[0xa1] = 1000000; board[0xa2] = 4800000;
+    board[0x8a] = 1000000; board[0x8b] = 5000000; board[0xa6] = 1000000; board[0xa7] = 4800000;
     /* OS3 reports hundredths of a percent. Prefer valid capacity even with stale full gauges. */
     battery[4] = 100;
     sheng_battmgr_refresh(&b, 0);
@@ -189,12 +203,12 @@ int main(void)
     run_cycle(&b);
     sheng_battmgr_snapshot(&b, &s);
     CHECK(s.percent == 20 && s.charge_known && !s.critical);
-    board[0xa1] = 4800000;  /* rounds: 5800 * 100 / 9800 = 59.18 */
+    board[0xa6] = 4800000;  /* rounds: 5800 * 100 / 9800 = 59.18 */
     sheng_battmgr_refresh(&b, 0);
     run_cycle(&b);
     sheng_battmgr_snapshot(&b, &s);
     CHECK(s.percent == 59);
-    board[0x89] = 5000000; board[0xa1] = 4900000;  /* more than full reads 100 */
+    board[0x8a] = 5000000; board[0xa6] = 4900000;  /* more than full reads 100 */
     sheng_battmgr_refresh(&b, 0);
     run_cycle(&b);
     sheng_battmgr_snapshot(&b, &s);
@@ -378,8 +392,8 @@ int main(void)
     /* Stale/default BmPowerMax (33 W) on CDP or unverified DCP does not override measured V*I; verified PD uses BmPowerMax. */
     board_answers = 1;
     battery[15] = 0; /* exercise gauge fallback */
-    board[0x89] = 3100000; board[0x8a] = 4600000; board[0xa1] = 3139000; board[0xa2] = 4487000;
-    board[0x32] = 33; board[0x17] = 0; board[0x07] = 0;
+    board[0x8a] = 3100000; board[0x8b] = 4600000; board[0xa6] = 3139000; board[0xa7] = 4487000;
+    board[0x33] = 33; board[0x18] = 0; board[0x07] = 0;
     usb[0] = 1; usb[6] = 3; usb[7] = 3; usb[1] = 4572000; usb[4] = 900000; usb[3] = 900000;
     sheng_battmgr_init(&b);
     sheng_battmgr_refresh(&b, 1);
@@ -391,7 +405,7 @@ int main(void)
     run_cycle(&b);
     sheng_battmgr_snapshot(&b, &s);
     CHECK(s.adapter_family == 0xe0004004u && s.adapter_watts == 26);
-    board[0x07] = 8; board[0x17] = 1; board[0x32] = 120;
+    board[0x07] = 8; board[0x18] = 1; board[0x33] = 120;
     sheng_battmgr_refresh(&b, 0);
     run_cycle(&b);
     sheng_battmgr_snapshot(&b, &s);
@@ -532,7 +546,7 @@ int main(void)
      * double-mode failure, write errors (never-active & previously-active), timeout fallback, and disable-stuck bounded fault. */
     {
         board_answers = 1;
-        board[0x89] = 0; board[0x8a] = 0; board[0xa1] = 0; board[0xa2] = 0;
+        board[0x8a] = 0; board[0x8b] = 0; board[0xa6] = 0; board[0xa7] = 0;
         board[SHENG_BATTMGR_INPUT_SUSPEND] = 0;
         board[SHENG_BATTMGR_SMART_CHG] = 0;
         smart_chg_set_count = 0; smart_chg_set_value = 99; smart_chg_set_result = 0;

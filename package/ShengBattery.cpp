@@ -181,7 +181,7 @@ class ShengBattery : public IOPMPowerSource {
         if (message == kIOMessageSystemWillSleep) {
             __atomic_store_n(&self->sleepPending, 1u, __ATOMIC_RELEASE);
             self->inbox->interruptOccurred(nullptr, nullptr, 0);
-        } else if (message == kIOMessageSystemHasPoweredOn) {
+        } else if (message == kIOMessageSystemHasPoweredOn || message == kIOMessageSystemWillNotSleep) {
             __atomic_store_n(&self->wakePending, 1u, __ATOMIC_RELEASE);
             self->inbox->interruptOccurred(nullptr, nullptr, 0);
         }
@@ -197,25 +197,19 @@ class ShengBattery : public IOPMPowerSource {
         uint32_t generation = 0, status = 0;
         if (!qcom_ucsi_connection || !qcom_ucsi_connection(&generation, &status)) return false;
         const uint64_t now = chargeNowMs();
-        const int pmic_online = ((bm.valid >> BmUsbOnline) & 1u) && bm.value[BmUsbOnline] != 0;
-        const int ucsi_connected = ((status >> 19) & 1) != 0;
         if (!cableKnown || generation != cableGeneration) {
-            cableKnown = true; cableGeneration = generation;
-            const bool dpCurrentlyActive = (&sheng_dp_is_active && sheng_dp_is_active());
-            if ((!pmic_online && !ucsi_connected) || (!dpCurrentlyActive && !auth.adapter_verified)) {
-                usbDisconnected = false;
-                sheng_charge_auth_reconnect(&auth, now);
-                authTimer->cancelTimeout();
-            }
-            sheng_battmgr_refresh(&bm, 0);
+            cableKnown = true; cableGeneration = generation; usbDisconnected = false;
+            sheng_charge_auth_reconnect(&auth, now);
+            authTimer->cancelTimeout();
+            sheng_battmgr_refresh(&bm, 1);
         }
-        const int connected = (ucsi_connected || pmic_online) && !usbDisconnected;
+        const int connected = ((status >> 19) & 1) && !usbDisconnected;
         const int pd_sink = ((status >> 16) & 7) == 3 && !((status >> 20) & 1);
-        int pmic_pd = 0;
-        if (((bm.valid >> BmUsbAdapter) & 1u) && bm.value[BmUsbAdapter] >= 6 && bm.value[BmUsbAdapter] <= 8) pmic_pd = bm.value[BmUsbAdapter];
-        else if (((bm.valid >> BmRealType) & 1u) && bm.value[BmRealType] >= 6 && bm.value[BmRealType] <= 8) pmic_pd = bm.value[BmRealType];
-        else if (((bm.valid >> BmUsbType) & 1u) && bm.value[BmUsbType] >= 6 && bm.value[BmUsbType] <= 8) pmic_pd = bm.value[BmUsbType];
-        sheng_charge_auth_observe(&auth, connected, pmic_pd ? pmic_pd : (pd_sink ? 6 : 5), now);
+        /* Accept either UCSI PD sink OR firmware RealType PD/DRP/PPS for MiPPS auth. */
+        const int real_type = ((bm.valid >> BmRealType) & 1u) ? bm.value[BmRealType] : 0;
+        const int xm_pd = ((bm.valid >> BmUsbOnline) & 1u) && bm.value[BmUsbOnline] != 0 &&
+                          real_type >= 6 && real_type <= 8;
+        sheng_charge_auth_observe(&auth, connected, (pd_sink || xm_pd) ? 6 : 5, now);
         scheduleDpRoleSwap(generation, status);
         return true;
     }
@@ -502,7 +496,7 @@ class ShengBattery : public IOPMPowerSource {
         }
     }
 
-    void stepChargeThermal(bool externalConnected) {
+    void stepChargeThermal(bool externalConnected, bool forcePanelOff = false) {
         if (!chargeThermalEnabled || !wasUp) return;
         const uint64_t now = chargeNowMs();
         const uint32_t dtMs = (lastCtMs != 0u && now >= lastCtMs)
@@ -537,7 +531,8 @@ class ShengBattery : public IOPMPowerSource {
                     in.usb_valid = 1u;
                 }
             }
-            const bool panelOff = (&native_legacy_panel_off &&
+            const bool panelOff = forcePanelOff ||
+                                  (&native_legacy_panel_off &&
                                    __atomic_load_n(&native_legacy_panel_off, __ATOMIC_ACQUIRE) != 0);
             in.panel_off = panelOff ? 1u : 0u;
             in.gpu_busy_pm = (&sheng_gpu_busy_pm != nullptr)
@@ -680,23 +675,9 @@ class ShengBattery : public IOPMPowerSource {
         static const int charger[13] = {BmUsbOnline, BmUsbType, BmUsbAdapter, BmRealType, BmUsbLimit, BmUsbMax, BmUsbVoltage, BmUsbCurrent,
                                         BmStatus, BmChargeType, BmThermalLevel, BmChargeCurrent, BmPowerMax};
         static const int milli[13] = {0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 1, 0};
-        if (qcom_dwc3_vbus && ((bm.valid >> BmUsbOnline) & 1u)) {
-            const int usbType = ((bm.valid >> BmUsbType) & 1u) ? bm.value[BmUsbType] : -1;
-            const int xmProp7 = ((bm.valid >> BmUsbAdapter) & 1u) ? bm.value[BmUsbAdapter] : -1;
-            const int realType = ((bm.valid >> BmRealType) & 1u) ? bm.value[BmRealType] : -1;
-            const bool hasPps = ((auth.diagnostic_valid >> ChargeApdoMax) & 1u) && auth.diagnostic[ChargeApdoMax] > 0;
-            const bool dedicatedCharger = (usbType == 2 || (usbType >= 5 && usbType <= 12) ||
-                                           xmProp7 == 2 || (xmProp7 >= 5 && xmProp7 <= 12) ||
-                                           realType == 2 || (realType >= 5 && realType <= 12) || hasPps);
-            const int wantVbus = bm.value[BmUsbOnline] != 0 ? (dedicatedCharger ? 2 : 1) : 0;
-            static int lastVbus = -1;
-            if (wantVbus != lastVbus) {
-                lastVbus = wantVbus;
-                qcom_dwc3_vbus(wantVbus);
-            }
-        }
-        if (((bm.valid >> BmUsbOnline) & 1u) && sheng_touch_charger_changed) {
-            sheng_touch_charger_changed(bm.value[BmUsbOnline]);
+        if ((bm.valid >> BmUsbOnline) & 1u) {
+            if (qcom_dwc3_vbus) qcom_dwc3_vbus(bm.value[BmUsbOnline]);
+            if (sheng_touch_charger_changed) sheng_touch_charger_changed(bm.value[BmUsbOnline]);
         }
         for (unsigned i = 0; i < 13; ++i)
             native_charger_stats[i] = (bm.valid >> charger[i]) & 1u ? (milli[i] ? bm.value[charger[i]] / 1000 : bm.value[charger[i]]) : -1;
@@ -1016,6 +997,10 @@ class ShengBattery : public IOPMPowerSource {
         if (__atomic_exchange_n(&self->sleepPending, 0u, __ATOMIC_ACQ_REL)) {
             self->systemSleeping = true;
             self->updateChargeThermalTimer(false);
+            if (self->wasUp && self->chargeThermalEnabled && self->lastExternal == 1) {
+                self->stepChargeThermal(true, true);
+                self->pump();
+            }
         }
         if (__atomic_exchange_n(&self->wakePending, 0u, __ATOMIC_ACQ_REL)) {
             self->systemSleeping = false;

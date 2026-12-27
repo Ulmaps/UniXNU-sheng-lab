@@ -6,9 +6,8 @@
  * now 9 (uA), thermal level 10, its max 11, charge current 12 (uA), temperature 13 (hundredths of a degree), technology 14, charge
  * counter 15 (uAh), cycle count 16, full design 17 (uAh), full 18 (uAh), model 19 (a string), time to full 20 (s), time to empty 21 (s).
  * USB: online 0, voltage now 1 (uV), voltage max 2, current now 3 (uA), current max 4, input current limit 5, type 6, adapter type 7.
- * Board (OS3.0 firmware, property table shifted left): battery authenticated 3, adapter type 7, PD adapter authenticated 0x17,
- * input suspended 0x29, adapter watts 0x32, smart_chg 0x70, the fuel gauges 0x89/0x8a and 0xa1/0xa2 (uAh), second cell
- * authenticated 0xa0. */
+ * Board: battery authenticated 3, adapter type 7, PD adapter authenticated 0x18, input suspended 0x2a, adapter watts 0x33, smart_chg
+ * 0x70, the fuel gauges 0x8a/0x8b and 0xa6/0xa7, second cell authenticated 0xa5. */
 static const struct {uint8_t opcode, property, slow;} kFields[BmFields] = {
     [BmStatus] = {SHENG_BATTMGR_OP_BATTERY_GET, 0, 0},
     [BmPresent] = {SHENG_BATTMGR_OP_BATTERY_GET, 2, 0},
@@ -23,11 +22,11 @@ static const struct {uint8_t opcode, property, slow;} kFields[BmFields] = {
     [BmUsbCurrent] = {SHENG_BATTMGR_OP_USB_GET, 3, 0},
     [BmTimeToEmpty] = {SHENG_BATTMGR_OP_BATTERY_GET, 21, 0},
     [BmTimeToFull] = {SHENG_BATTMGR_OP_BATTERY_GET, 20, 0},
-    /* the fuel gauges: remaining and full charge of each (uAh in OS3.0) */
-    [BmGauge1Remaining] = {SHENG_BATTMGR_OP_BOARD_GET, 0x89, 0},
-    [BmGauge1Full] = {SHENG_BATTMGR_OP_BOARD_GET, 0x8a, 0},
-    [BmGauge2Remaining] = {SHENG_BATTMGR_OP_BOARD_GET, 0xa1, 0},
-    [BmGauge2Full] = {SHENG_BATTMGR_OP_BOARD_GET, 0xa2, 0},
+    /* the fuel gauges: remaining and full charge of each (mAh or uAh) */
+    [BmGauge1Remaining] = {SHENG_BATTMGR_OP_BOARD_GET, 0x8a, 0},
+    [BmGauge1Full] = {SHENG_BATTMGR_OP_BOARD_GET, 0x8b, 0},
+    [BmGauge2Remaining] = {SHENG_BATTMGR_OP_BOARD_GET, 0xa6, 0},
+    [BmGauge2Full] = {SHENG_BATTMGR_OP_BOARD_GET, 0xa7, 0},
     [BmFull] = {SHENG_BATTMGR_OP_BATTERY_GET, 18, 1},
     [BmDesign] = {SHENG_BATTMGR_OP_BATTERY_GET, 17, 1},
     [BmCycles] = {SHENG_BATTMGR_OP_BATTERY_GET, 16, 1},
@@ -38,10 +37,10 @@ static const struct {uint8_t opcode, property, slow;} kFields[BmFields] = {
     [BmThermalLevel] = {SHENG_BATTMGR_OP_BATTERY_GET, 10, 0},
     [BmChargeCurrent] = {SHENG_BATTMGR_OP_BATTERY_GET, 12, 0},
     [BmRealType] = {SHENG_BATTMGR_OP_BOARD_GET, 0x07, 0},
-    [BmPowerMax] = {SHENG_BATTMGR_OP_BOARD_GET, 0x32, 0},
-    [BmPdVerified] = {SHENG_BATTMGR_OP_BOARD_GET, 0x17, 0},
+    [BmPowerMax] = {SHENG_BATTMGR_OP_BOARD_GET, 0x33, 0},
+    [BmPdVerified] = {SHENG_BATTMGR_OP_BOARD_GET, 0x18, 0},
     [BmAuthentic] = {SHENG_BATTMGR_OP_BOARD_GET, 0x03, 1},
-    [BmSlaveAuthentic] = {SHENG_BATTMGR_OP_BOARD_GET, 0xa0, 1},
+    [BmSlaveAuthentic] = {SHENG_BATTMGR_OP_BOARD_GET, 0xa5, 1},
     [BmInputSuspend] = {SHENG_BATTMGR_OP_BOARD_GET, SHENG_BATTMGR_INPUT_SUSPEND, 0},
     [BmSmartChg] = {SHENG_BATTMGR_OP_BOARD_GET, SHENG_BATTMGR_SMART_CHG, 0},
     [BmHealth] = {SHENG_BATTMGR_OP_BATTERY_GET, 1, 1},
@@ -633,18 +632,31 @@ void sheng_battmgr_snapshot(const ShengBattmgr *b, ShengBatterySnapshot *s)
     s->external_known = HAS(BmUsbOnline);
     s->status_known = HAS(BmStatus);
     s->external = HAS(BmUsbOnline) && V(BmUsbOnline) != 0;
-    /* OS3.0 firmware reports the fuel gauges in uAh; normalize to mAh for the range checks below. */
-    const int g1_rem = V(BmGauge1Remaining) / 1000, g1_full = V(BmGauge1Full) / 1000;
-    const int g2_rem = V(BmGauge2Remaining) / 1000, g2_full = V(BmGauge2Full) / 1000;
+    /* Determine each gauge's scale from its full capacity, including near empty. */
+    const int unit1 = V(BmGauge1Full) > 100000 ? 1000 : 1;
+    const int unit2 = V(BmGauge2Full) > 100000 ? 1000 : 1;
+    const int g1_rem = V(BmGauge1Remaining) / unit1, g1_full = V(BmGauge1Full) / unit1;
+    const int g2_rem = V(BmGauge2Remaining) / unit2, g2_full = V(BmGauge2Full) / unit2;
     const int gauges = HAS(BmGauge1Remaining) && HAS(BmGauge1Full) && HAS(BmGauge2Remaining) && HAS(BmGauge2Full) &&
-                       g1_rem >= 0 && g2_rem >= 0 && g1_full > 500 && g2_full > 500 &&
+                       V(BmGauge1Remaining) >= 0 && V(BmGauge2Remaining) >= 0 && g1_full > 500 && g2_full > 500 &&
                        g1_full < 20000 && g2_full < 20000 && g1_rem <= g1_full * 2 && g2_rem <= g2_full * 2;
     const int64_t remaining = gauges ? (int64_t)g1_rem + g2_rem : 0;
     const int64_t full = gauges ? (int64_t)g1_full + g2_full : 0;
-    const int charge_mah = (HAS(BmCharge) && V(BmCharge) > 0) ? (V(BmCharge) / 1000) : 0;
+    const int raw_charge = HAS(BmCharge) && V(BmCharge) > 0 ? V(BmCharge) : 0;
     const int full_prop_mah = (HAS(BmFull) && V(BmFull) > 100000) ? (V(BmFull) / 1000) : 0;
+    /* Some firmware reports the counter in mAh but full capacity in uAh.
+     * Only accept an unscaled counter when it agrees with the reported SOC. */
+    const int known_cap = HAS(BmCapacity) && V(BmCapacity) >= 0 && V(BmCapacity) <= 10000;
+    const int estimate = known_cap ? (int)(((int64_t)full_prop_mah * V(BmCapacity) + 5000) / 10000) : 0;
+    const int tolerance = full_prop_mah / 20;
+    int charge_mah = raw_charge / 1000;
+    if (known_cap && full_prop_mah > 0 && raw_charge > 0 && raw_charge <= full_prop_mah &&
+        (charge_mah < estimate - tolerance || charge_mah > estimate + tolerance)) {
+        charge_mah = raw_charge >= estimate - tolerance &&
+                     raw_charge <= estimate + tolerance ? raw_charge : 0;
+    }
     int percent = 0;
-    if (HAS(BmCapacity) && V(BmCapacity) >= 0 && V(BmCapacity) <= 10000) {
+    if (known_cap) {
         /* ADSP BmCapacity 恒为 0.01% 单位 (0..10000) */
         const int cap = V(BmCapacity);
         percent = (cap + 50) / 100;
@@ -680,8 +692,7 @@ void sheng_battmgr_snapshot(const ShengBattmgr *b, ShengBatterySnapshot *s)
     s->temperature = s->temperature_valid ? V(BmTemperature) : 0;
     s->raw_mah = charge_mah > 0 ? charge_mah
                : (gauges && remaining > 0) ? (int)remaining
-               : (full_prop_mah > 0 && HAS(BmCapacity) && V(BmCapacity) > 0)
-                   ? (int)(((int64_t)full_prop_mah * V(BmCapacity) + 5000) / 10000) : 0;
+               : estimate;
     s->full_mah = HAS(BmFull) ? V(BmFull) / 1000 : 0;
     s->design_mah = HAS(BmDesign) ? V(BmDesign) / 1000 : 0;
     s->cycles = HAS(BmCycles) ? V(BmCycles) : 0;
