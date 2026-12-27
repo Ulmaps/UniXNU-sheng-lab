@@ -271,6 +271,14 @@ extern "C" int sheng_buttons_sleep_check(void) {
     if (wake) {
         __atomic_store_n(&gSwallowPower, 1, __ATOMIC_RELEASE);
         __atomic_store_n(&gWakeUserActive, 1, __ATOMIC_RELEASE);
+        // The power press that caused the wake can be released before buttonsThread is dispatched again.
+        // If we wait for the next power interrupt, that interrupt IS the next physical press, and
+        // sheng_sleep_swallow eats it (issue 275: the first press at the lock screen does nothing).
+        // Wake the thread now so it observes the released key and clears gSwallowPower before the
+        // next press. Bump gEvents as buttonsIrq does so a thread between assert_wait and thread_block
+        // also takes its clear_wait path instead of sleeping with the swallow flag set.
+        __atomic_fetch_add(&gEvents, 1, __ATOMIC_RELEASE);
+        thread_wakeup((event_t)&gEvents);
     }
     return wake;
 }
