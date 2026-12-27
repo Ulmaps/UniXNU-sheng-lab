@@ -48,6 +48,7 @@ char native_touch_trace[8][120];
 volatile uint32_t native_touch_loop_step;
 volatile uint32_t native_touch_stage_req, native_touch_stage_done, native_touch_step, native_touch_frames,
     native_touch_valid, native_touch_contacts, native_touch_hid_reports;
+void sheng_panel_contact(void);
 volatile int native_touch_error;
 volatile int native_touch_last_x = -1, native_touch_last_y = -1;
 // Latest finger set for the HID digitizer source (see NativeHidInput); sequence is odd while being written.
@@ -1119,6 +1120,7 @@ static void touchThread(void *, wait_result_t) {
                 native_touch_loop_step = 7;
                 native_touch_frames = native_touch_frames + 1;
                 if (__atomic_load_n(&native_touch_snapshot_request, __ATOMIC_ACQUIRE)) takeDiagSnapshot(*s->core, matrix, type, n);
+                if (n > 0 && !gScriptedDown) sheng_panel_contact();
                 if (n > 0 || gScriptedDown) touch_doze_contact(&doze, mach_absolute_time());
                 if (n > 0 || (n == 0 && !gScriptedDown)) {
                     native_touch_contacts = static_cast<uint32_t>(n);

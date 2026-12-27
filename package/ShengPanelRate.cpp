@@ -22,9 +22,12 @@ struct PanelRate {
     IOLock *flips;   // held by a flip while it programs CTL 0, and by a switch until the hardware took it
     IOLock *lock;    // the fields below
     uint32_t want;
+    bool automatic;
+    uint64_t deadline, hold;
     bool recheck, retry, asleep;
     ShengPanelRateState shown;
 };
+unsigned clientHz = 60;
 PanelRate *volatile gRate;   // on the heap: the kernel's __DATA is short of room
 
 int enter(void *ctx, int exclusive) {
@@ -58,7 +61,13 @@ void rateThread(void *arg, wait_result_t) {
     while (native_dpu9_stats[0] != 1 || native_dpu9_stats[4] < 120) IOSleep(500);
     for (;;) {
         IOLockLock(g->lock);
+        if (g->automatic && g->deadline && mach_absolute_time() >= g->deadline) {
+            g->deadline = 0;
+            g->want = 60;
+        }
         s.want_hz = g->want;
+        if (s.want_hz == 60 || g->recheck)
+            __atomic_store_n(&clientHz, 60u, __ATOMIC_RELEASE);
         if (g->recheck) s.recheck = 1;
         if (g->retry) s.fallback = 0;
         g->recheck = g->retry = false;
@@ -75,13 +84,18 @@ void rateThread(void *arg, wait_result_t) {
 
         IOLockLock(g->lock);
         g->shown = s;
+        if (s.fallback) { g->automatic = false; g->deadline = 0; }
+        const bool high = s.hz == 120 && s.phase == ShengPanelRateReady && !again && !g->recheck;
+        __atomic_store_n(&clientHz, high ? 120u : 60u, __ATOMIC_RELEASE);
         if (!again && !g->recheck && !g->retry && g->want == s.want_hz) {
             g->asleep = true;
-            (void)IOLockSleep(g->lock, g, THREAD_UNINT);
+            if (g->automatic && g->deadline)
+                (void)IOLockSleepDeadline(g->lock, g, g->deadline, THREAD_UNINT);
+            else (void)IOLockSleep(g->lock, g, THREAD_UNINT);
             g->asleep = false;
         }
         IOLockUnlock(g->lock);
-        IOSleep(again ? again : 500);   // after an event: let the display settle before measuring it
+        if (again) IOSleep(again);
     }
 }
 
@@ -97,6 +111,9 @@ extern "C" void sheng_panel_rate_probe(void) {
     }
     PanelRate *g = static_cast<PanelRate *>(IOMallocZero(sizeof(PanelRate)));
     if (!g) return;
+    unsigned mode = 0;
+    g->automatic = PE_parse_boot_argn("panel-auto", &mode, sizeof mode) && mode == 1;
+    nanoseconds_to_absolutetime(1500000000ull, &g->hold);
     g->flips = IOLockAlloc();
     g->lock = IOLockAlloc();
     g->want = g->shown.want_hz = hz;
@@ -117,6 +134,22 @@ extern "C" IOLock *sheng_panel_rate_flip_lock(void) {
     return g ? g->flips : nullptr;
 }
 
+// TouchProbe worker context only. Extend the deadline without waking on every report.
+extern "C" void sheng_panel_contact(void) {
+    PanelRate *g = __atomic_load_n(&gRate, __ATOMIC_ACQUIRE);
+    if (!g) return;
+    IOLockLock(g->lock);
+    if (g->automatic) {
+        g->deadline = mach_absolute_time() + g->hold;
+        if (g->want != 120) { g->want = 120; wake(g); }
+    }
+    IOLockUnlock(g->lock);
+}
+
+extern "C" unsigned sheng_panel_client_hz(void) {
+    return __atomic_load_n(&clientHz, __ATOMIC_ACQUIRE);
+}
+
 // After a wake, a standby exit, or an external display coming or going: confirm the rate, and put it back if the registers were lost.
 extern "C" void sheng_panel_rate_recheck(void) {
     PanelRate *g = __atomic_load_n(&gRate, __ATOMIC_ACQUIRE);
@@ -135,6 +168,8 @@ extern "C" int sheng_panel_rate_control(int set, int value) {
     IOLockLock(g->lock);
     const int now = static_cast<int>(g->shown.hz);
     if (set) {
+        g->automatic = false;
+        g->deadline = 0;
         g->want = static_cast<uint32_t>(value);
         g->retry = true;
         wake(g);
